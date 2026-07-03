@@ -1,0 +1,157 @@
+# Fast gate (/verify) in CI — mirrors scripts/verify.ps1 so "green locally"
+# predicts "green here". The four stages come straight from the AGENTS.md
+# "Verification — three tiers, two named gates" contract:
+#
+#   smoke    — tests/smoke/smoke.ps1   (structural repo invariants, no stack)
+#   gateway  — uv run pytest -q        (FastAPI gateway unit tests)
+#   ui       — npm ci && npm test      (React analyst UI, vitest)
+#   compose  — docker compose config   (compose file validates)
+#
+# This is the FAST gate only. The slower LIVE gate (real HTTP against a running
+# stack — services/gateway/tests/test_integration.py) is intentionally not run
+# here; it needs the full docker compose stack (yente + Elasticsearch + Keycloak).
+name: fast-gate
+
+on:
+  pull_request:
+    branches: [master]
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+# Least privilege: the gate only reads the checked-out code.
+permissions:
+  contents: read
+
+# One in-flight run per ref; cancel superseded runs to save minutes.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    name: smoke (structural invariants)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      # pwsh is preinstalled on ubuntu-latest; smoke.ps1 is cross-platform.
+      - name: tests/smoke/smoke.ps1
+        shell: pwsh
+        run: ./tests/smoke/smoke.ps1
+
+  lint:
+    name: gateway lint (ruff)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+      # ruff config lives in services/gateway/pyproject.toml (issue #363);
+      # enforces the F/E9 bug-catchers. uvx runs it without a project install.
+      - name: uvx ruff check
+        working-directory: services/gateway
+        run: uvx ruff check .
+
+  gateway:
+    name: gateway unit tests (pytest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+          cache-dependency-glob: services/gateway/uv.lock
+      # uv reads requires-python (>=3.12) and provisions the interpreter itself.
+      - name: uv run pytest -q
+        working-directory: services/gateway
+        run: uv run pytest -q
+
+  # The unit suite above runs on SQLite; production runs Postgres. This job runs
+  # the SAME suite against a real Postgres service so engine-divergent behavior
+  # (asyncpg type coercion, native ILIKE folding, VARCHAR length enforcement,
+  # IntegrityError under concurrency) can no longer merge green untested
+  # (issue #364; the class of bug behind the VARCHAR-truncation 500s of #371).
+  gateway-postgres:
+    name: gateway unit tests (postgres)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16.6
+        env:
+          POSTGRES_USER: gateway
+          POSTGRES_PASSWORD: gateway_ci_pw
+          POSTGRES_DB: gateway_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U gateway -d gateway_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+          cache-dependency-glob: services/gateway/uv.lock
+      - name: uv run pytest -q (against Postgres)
+        working-directory: services/gateway
+        env:
+          GATEWAY_TEST_DATABASE_URL: postgresql+asyncpg://gateway:gateway_ci_pw@localhost:5432/gateway_test
+        run: uv run pytest -q
+
+  ui:
+    name: UI unit tests (vitest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set up Node
+        uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/analyst_ui/package-lock.json
+      - name: npm ci
+        working-directory: apps/analyst_ui
+        run: npm ci
+      - name: npm test
+        working-directory: apps/analyst_ui
+        run: npm test
+      # Typecheck + production bundle (issue #364): vitest transpiles without
+      # checking types, so `npm run build` (tsc --noEmit && vite build) is the
+      # only thing that catches type errors — including a missing `ar` i18n key,
+      # whose guard is type-level — and vite-build-only breaks.
+      - name: npm run build (typecheck + bundle)
+        working-directory: apps/analyst_ui
+        run: npm run build
+
+  # Prove the shipped gateway image still builds (issue #364): a broken
+  # Dockerfile or uv.lock desync used to merge green and surface at deploy.
+  docker-build:
+    name: gateway image builds
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: docker build services/gateway
+        run: docker build -t aml-gateway-ci:pr services/gateway
+
+  compose:
+    name: docker compose config
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      # Seed a dev .env from the committed template so compose can interpolate;
+      # --quiet keeps it from printing the resolved config (no values in logs).
+      - name: Seed .env from .env.example
+        run: cp .env.example .env
+      - name: docker compose config --quiet
+        run: docker compose config --quiet

@@ -1,0 +1,55 @@
+[project]
+name = "aml-gateway"
+version = "0.1.0"
+description = "AML Platform integration gateway (FastAPI) — /health, /screen proxy to yente"
+license = "Apache-2.0"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.32",
+    "httpx>=0.27",
+    "pydantic>=2.9",
+    "pydantic-settings>=2.5",
+    "python-jose[cryptography]>=3.3",
+    "sqlalchemy[asyncio]>=2.0",
+    "alembic>=1.13",
+    "aiosqlite>=0.20",
+    "asyncpg>=0.30",
+    "python-statemachine>=2.3",
+    "python-multipart>=0.0.12",
+    "minio>=7.2",
+    "prometheus-client>=0.21",
+]
+
+[tool.uv]
+package = false
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "pytest-asyncio>=0.24",
+    "pytest-timeout>=2.3",
+]
+
+[tool.ruff]
+# First linter for the gateway (issue #363). Adopted incrementally: enforce the
+# high-signal bug-catchers now (pyflakes F = unused imports/vars/undefined names,
+# E9 = syntax/IO errors) so real dead code and typos fail CI, and defer the
+# noisier style families (line-length E501, bugbear B, pyupgrade UP, import
+# sorting I) to a follow-up so this lands without a repo-wide reformat.
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["F", "E9"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+# Per-test ceiling (issue #364): a frame-protocol regression used to hang the
+# WS tests' receive loops forever — locally /verify never returned, and in CI
+# the only backstop was the job-level timeout with no culprit test name. The
+# live-gate integration tests legitimately wait on a real stack, so the limit
+# is generous; unit tests finish in milliseconds.
+timeout = 120
+timeout_method = "thread"

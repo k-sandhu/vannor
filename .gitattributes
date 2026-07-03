@@ -1,0 +1,12 @@
+# Normalize line endings so files behave the same on Windows host and Linux containers.
+* text=auto eol=lf
+
+# Windows-only scripts keep CRLF.
+*.ps1 text eol=crlf
+*.cmd text eol=crlf
+
+# Binary / generated — never normalize.
+*.docx binary
+*.png binary
+*.jpg binary
+uv.lock -text
