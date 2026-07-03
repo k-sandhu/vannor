@@ -1,0 +1,511 @@
+# =============================================================================
+# AML Platform — base compose
+#
+# Profiles:  screening | identity | core | bi | apps | obs | all
+#   screening : elasticsearch (index) + yente + redis   <-- the verified slice
+#   apps      : gateway (FastAPI /screen)               <-- run together with screening
+#   identity  : keycloak + its dedicated postgres        (defined, not exercised yet)
+#   core      : operational postgres + redis + arangodb + clickhouse (stubs)
+#   bi        : metabase + operational postgres
+#   obs       : prometheus + loki + alloy + grafana (ADR 0010 — metrics/logs/dashboards)
+#   all       : everything
+#
+# Verified image refs are tagged "# re-confirm at build". Per CLAUDE.md rule 5,
+# re-check yente + its Elasticsearch compatibility before a fresh build.
+# =============================================================================
+
+name: vannor
+
+# Shared defaults (issue #360, operability):
+# - default-logging: cap the json-file driver so container logs can't fill the
+#   host disk on a long-running on-prem deployment (Loki retention governs the
+#   shipped copies, not the raw files on disk).
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "20m"
+    max-file: "5"
+
+networks:
+  aml-net:
+    driver: bridge
+
+volumes:
+  es_data:
+  yente_cache:
+  pg_data:
+  kc_pg_data:
+  arango_data:
+  clickhouse_data:
+  metabase_data:
+  minio_data:
+  prom_data:
+  loki_data:
+  grafana_data:
+  alloy_data:
+
+services:
+  # ---------------------------------------------------------------------------
+  # Elasticsearch — the index behind yente. (yente's "index" service.)
+  # ---------------------------------------------------------------------------
+  index:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.19.0  # re-confirm: must match yente's required ES major
+    restart: unless-stopped
+    logging: *default-logging
+    profiles: [screening, all]
+    environment:
+      - discovery.type=single-node
+      - xpack.security.enabled=false            # DEV ONLY — no TLS/auth on the index
+      - "ES_JAVA_OPTS=${ES_JAVA_OPTS:--Xms2g -Xmx2g}"
+    ulimits:
+      memlock: { soft: -1, hard: -1 }
+      nofile: { soft: 65536, hard: 65536 }
+    volumes:
+      - es_data:/usr/share/elasticsearch/data
+    ports:
+      - "${ES_PORT:-9200}:9200"
+    networks: [aml-net]
+    healthcheck:
+      # ES image ships curl; wait for at least yellow status.
+      test: ["CMD-SHELL", "curl -s -f 'http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=5s' || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 20
+      start_period: 60s
+
+  # ---------------------------------------------------------------------------
+  # yente — OpenSanctions screening API (FastAPI). Module B "The Shield".
+  # First boot downloads + indexes the free OpenSanctions data: 5–10 min.
+  # ---------------------------------------------------------------------------
+  yente:
+    image: ghcr.io/opensanctions/yente:5.3.0    # re-confirm newest tag at build
+    restart: unless-stopped
+    logging: *default-logging
+    profiles: [screening, all]
+    depends_on:
+      index: { condition: service_healthy }
+    environment:
+      - YENTE_INDEX_TYPE=elasticsearch
+      - YENTE_INDEX_URL=http://index:9200
+      - YENTE_MANIFEST=/app/manifests/manifest.yml
+      - YENTE_AUTO_REINDEX=true                 # index on startup (the 5–10 min wait)
+      # Commercial manifest only — leave empty in dev (free data needs no token):
+      - OPENSANCTIONS_DELIVERY_TOKEN=${OPENSANCTIONS_DELIVERY_TOKEN:-}
+    volumes:
+      - ./infra/yente:/app/manifests:ro         # manifest.yml + local_blacklist.json
+      - yente_cache:/app/data
+    ports:
+      - "${YENTE_PORT:-8000}:8000"
+    networks: [aml-net]
+    healthcheck:
+      # yente image is python-based and may not ship curl — use the interpreter.
+      test: ["CMD-SHELL", "python -c \"import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8000/healthz').status==200 else 1)\""]
+      interval: 20s
+      timeout: 10s
+      retries: 30
+      start_period: 120s                        # allow for the long first index
+
+  # ---------------------------------------------------------------------------
+  # Integration Gateway — FastAPI. /health + /screen (proxy → yente /match).
+  # ---------------------------------------------------------------------------
+  gateway:
+    build:
+      context: ./services/gateway
+      dockerfile: Dockerfile
+    image: aml-platform/gateway:dev
+    restart: unless-stopped
+    logging: *default-logging
+    profiles: [apps, all]
+    depends_on:
+      yente: { condition: service_healthy }
+      postgres: { condition: service_healthy }
+      minio: { condition: service_healthy }
+    environment:
+      - YENTE_BASE_URL=${YENTE_BASE_URL:-http://yente:8000}
+      - YENTE_DATASET=${YENTE_DATASET:-all}
+      - GATEWAY_LOG_LEVEL=${GATEWAY_LOG_LEVEL:-info}
+      # Observability (ADR 0010): structured JSON logs + token-gated /metrics.
+      - GATEWAY_LOG_FORMAT=${GATEWAY_LOG_FORMAT:-json}
+      - METRICS_TOKEN=${METRICS_TOKEN:-metrics_dev_token}   # DEV ONLY — pairs with infra/observability/prometheus/prometheus.yml
+      # Persistence for case management / history / analytics (Modules A/D/G/H).
+      - DATABASE_URL=${DATABASE_URL:-postgresql+asyncpg://${POSTGRES_USER:-aml}:${POSTGRES_PASSWORD:-aml_dev_pw}@postgres:5432/${POSTGRES_DB:-aml}}
+      # Object storage (MinIO) for watchlist bulk-upload provenance (Module B).
+      - MINIO_ENDPOINT=${MINIO_ENDPOINT:-minio:9000}
+      - MINIO_ACCESS_KEY=${MINIO_ROOT_USER:-aml}
+      - MINIO_SECRET_KEY=${MINIO_ROOT_PASSWORD:-aml_dev_pw}
+      - MINIO_SECURE=${MINIO_SECURE:-false}
+      - MINIO_BUCKET_IMPORTS=${MINIO_BUCKET_IMPORTS:-watchlist-imports}
+      - MINIO_BUCKET_PUBLISHED=${MINIO_BUCKET_PUBLISHED:-watchlist-published}
+      # Object storage for client/KYC documents on customers + cases (ADR 0014).
+      - MINIO_BUCKET_DOCUMENTS=${MINIO_BUCKET_DOCUMENTS:-client-documents}
+      # auth: validate Keycloak JWTs. Issuer is the browser-facing realm URL;
+      # JWKS is fetched over the internal network. Keep these consistent with KEYCLOAK_PORT.
+      - AUTH_ENABLED=${AUTH_ENABLED:-true}
+      - KEYCLOAK_ISSUER=${KEYCLOAK_ISSUER:-http://localhost:8081/realms/aml-demo}
+      - JWKS_URL=${JWKS_URL:-http://keycloak:8080/realms/aml-demo/protocol/openid-connect/certs}
+      # Keycloak admin adapter (user lifecycle, ADR 0008) — confidential
+      # service-account client defined in the realm import. DEV ONLY secret.
+      - KEYCLOAK_ADMIN_CLIENT_ID=${KEYCLOAK_ADMIN_CLIENT_ID:-gateway-admin}
+      - KEYCLOAK_ADMIN_CLIENT_SECRET=${KEYCLOAK_ADMIN_CLIENT_SECRET:-gateway_admin_dev_secret}   # DEV ONLY
+      # Conversational assistant (ADR 0012): OpenAI-compatible provider.
+      # Empty key -> assistant reports unavailable; everything else works.
+      - OPENROUTER_API_KEY=${OPENROUTER_API_KEY:-}
+      - OPENROUTER_BASE_URL=${OPENROUTER_BASE_URL:-https://openrouter.ai/api/v1}
+      - ASSISTANT_DEFAULT_MODEL=${ASSISTANT_DEFAULT_MODEL:-anthropic/claude-haiku-4.5}
+      - ASSISTANT_ENABLED=${ASSISTANT_ENABLED:-true}
+    ports:
+      - "${GATEWAY_PORT:-8080}:8080"
+    networks: [aml-net]
+    healthcheck:
+      # Readiness, not just liveness (ADR 0010): healthy only when the DB and
+      # yente are actually reachable, so dependents gate on serviceability.
+      test: ["CMD-SHELL", "python -c \"import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8080/health/ready').status==200 else 1)\""]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 15s
+
+  # ---------------------------------------------------------------------------
+  # Analyst UI — React/Vite SPA (the only frontend). nginx serves the build and
+  # proxies /api → gateway. Ad-hoc screening screen (en/ar, RTL).
+  # ---------------------------------------------------------------------------
+  analyst_ui:
+    build:
+      context: ./apps/analyst_ui
+      dockerfile: Dockerfile
+    image: aml-platform/analyst-ui:dev
+    restart: unless-stopped
+    logging: *default-logging
+    profiles: [apps, all]
+    depends_on:
+      gateway: { condition: service_healthy }
+    ports:
+      - "${ANALYST_UI_PORT:-5173}:80"
+    networks: [aml-net]
+    healthcheck:
+      # use 127.0.0.1, not localhost: localhost may resolve to ::1 but nginx listens on IPv4
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:80/ >/dev/null 2>&1 || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  # ---------------------------------------------------------------------------
+  # Redis — ARQ broker + pub/sub (used by monitoring later; in screening for parity).
+  # ---------------------------------------------------------------------------
+  redis:
+    # Pinned to 7.2-alpine: Redis is BSD-licensed through 7.2; 7.4+ moved to
+    # RSALv2/SSPL. Pinning keeps the stack on the open-source line (see NOTICE /
+    # docs/LICENSING.md). Migrate to Valkey if a newer Redis is needed.
+    image: redis:7.2-alpine
+    restart: unless-stopped
+    logging: *default-logging
+    profiles: [screening, core, all]
+    command: ["redis-server", "--save", "60", "1", "--loglevel", "warning"]
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    networks: [aml-net]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+
+  # ---------------------------------------------------------------------------
+  # Operational Postgres — gateway case-management / history / analytics store.
+  # In the `apps` profile so the gateway has its database when the UI stack is up.
+  # ---------------------------------------------------------------------------
+  postgres:
+    image: postgres:17
+    restart: unless-stopped
+    logging: *default-logging
+    profiles: [apps, core, bi, all]
+    environment:
+      - POSTGRES_USER=${POSTGRES_USER:-aml}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-aml_dev_pw}   # DEV ONLY
+      - POSTGRES_DB=${POSTGRES_DB:-aml}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    networks: [aml-net]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-aml} -d ${POSTGRES_DB:-aml}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  # ---------------------------------------------------------------------------
+  # MinIO — S3-compatible object storage (self-hosted, honours on-prem constraint).
+  # Holds raw watchlist CSV uploads (provenance) + future published FtM snapshots.
+  # The gateway ensures the buckets on startup. Console on ${MINIO_CONSOLE_PORT}.
+  # ---------------------------------------------------------------------------
+  minio:
+    image: minio/minio:RELEASE.2025-04-08T15-41-24Z   # re-confirm newest tag at build
+    restart: unless-stopped
+    logging: *default-logging
+    profiles: [apps, core, all]
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      - MINIO_ROOT_USER=${MINIO_ROOT_USER:-aml}
+      - MINIO_ROOT_PASSWORD=${MINIO_ROOT_PASSWORD:-aml_dev_pw}   # DEV ONLY
+    volumes:
+      - minio_data:/data
+    ports:
+      - "${MINIO_PORT:-9000}:9000"            # S3 API
+      - "${MINIO_CONSOLE_PORT:-9001}:9001"    # web console
+    networks: [aml-net]
+    healthcheck:
+      test: ["CMD-SHELL", "mc ready local || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  # ---------------------------------------------------------------------------
+  # Keycloak + dedicated Postgres (identity profile — defined, not wired yet).
+  # ---------------------------------------------------------------------------
+  postgres-keycloak:
+    image: postgres:17
+    restart: unless-stopped
+    logging: *default-logging
+    profiles: [identity, all]
+    environment:
+      - POSTGRES_USER=${KEYCLOAK_DB_USER:-keycloak}
+      - POSTGRES_PASSWORD=${KEYCLOAK_DB_PASSWORD:-keycloak_dev_pw}   # DEV ONLY
+      - POSTGRES_DB=${KEYCLOAK_DB_NAME:-keycloak}
+    volumes:
+      - kc_pg_data:/var/lib/postgresql/data
+    ports:
+      - "${KEYCLOAK_DB_PORT:-5433}:5432"
+    networks: [aml-net]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${KEYCLOAK_DB_USER:-keycloak} -d ${KEYCLOAK_DB_NAME:-keycloak}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.0        # re-confirm patch tag at build
+    restart: unless-stopped
+    logging: *default-logging
+    profiles: [identity, all]
+    depends_on:
+      postgres-keycloak: { condition: service_healthy }
+    command: ["start-dev", "--import-realm"]      # DEV ONLY — start-dev is not for production
+    environment:
+      - KC_DB=postgres
+      - KC_DB_URL=jdbc:postgresql://postgres-keycloak:5432/${KEYCLOAK_DB_NAME:-keycloak}
+      - KC_DB_USERNAME=${KEYCLOAK_DB_USER:-keycloak}
+      - KC_DB_PASSWORD=${KEYCLOAK_DB_PASSWORD:-keycloak_dev_pw}      # DEV ONLY
+      - KC_BOOTSTRAP_ADMIN_USERNAME=${KEYCLOAK_ADMIN:-admin}        # KC 26 bootstrap admin
+      - KC_BOOTSTRAP_ADMIN_PASSWORD=${KEYCLOAK_ADMIN_PASSWORD:-admin_dev_pw}   # DEV ONLY
+      - KC_HEALTH_ENABLED=true
+      - KC_HOSTNAME_STRICT=false                  # DEV ONLY — allow localhost:8081 + keycloak:8080
+    volumes:
+      # realm `aml-demo` (roles, analyst-ui PKCE client, demo users) imported on start
+      - ./infra/keycloak:/opt/keycloak/data/import:ro
+    ports:
+      - "${KEYCLOAK_PORT:-8081}:8080"
+    networks: [aml-net]
+    # No healthcheck: the KC image (ubi-micro) ships no curl/bash, so a reliable
+    # in-container probe is awkward and nothing depends_on it. Poll readiness from
+    # the host instead: GET ${KEYCLOAK}/realms/aml-demo/.well-known/openid-configuration
+
+  # ---------------------------------------------------------------------------
+  # Observability (ADR 0010) — profile `obs`, all open source, opt-in:
+  #   prometheus : scrapes the gateway's token-gated /metrics
+  #   loki       : log store (filesystem, 15d retention)
+  #   alloy      : ships this project's container stdout to loki (Promtail successor)
+  #   grafana    : dashboards; datasources + "Gateway overview" provisioned from infra/
+  # ---------------------------------------------------------------------------
+  prometheus:
+    image: prom/prometheus:v3.5.0                 # re-confirm tag at build
+    restart: unless-stopped
+    logging: *default-logging
+    profiles: [obs, all]
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=15d
+    volumes:
+      - ./infra/observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prom_data:/prometheus
+    ports:
+      - "${PROMETHEUS_PORT:-9090}:9090"
+    networks: [aml-net]
+    healthcheck:
+      # prom image is busybox-based: wget is available, curl is not.
+      test: ["CMD-SHELL", "wget -qO- http://localhost:9090/-/healthy >/dev/null 2>&1 || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  loki:
+    image: grafana/loki:3.5.0                     # re-confirm tag at build
+    restart: unless-stopped
+    logging: *default-logging
+    profiles: [obs, all]
+    command: ["-config.file=/etc/loki/loki.yml"]
+    volumes:
+      - ./infra/observability/loki/loki-config.yml:/etc/loki/loki.yml:ro
+      - loki_data:/loki
+    ports:
+      - "${LOKI_PORT:-3100}:3100"
+    networks: [aml-net]
+    healthcheck:
+      # /ready returns 503 for ~15s after boot while the ingester warms up.
+      test: ["CMD-SHELL", "wget -qO- http://localhost:3100/ready >/dev/null 2>&1 || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  alloy:
+    image: grafana/alloy:v1.10.0                  # re-confirm tag at build
+    restart: unless-stopped
+    logging: *default-logging
+    profiles: [obs, all]
+    depends_on:
+      loki: { condition: service_healthy }
+    command:
+      - run
+      - /etc/alloy/config.alloy
+      - --server.http.listen-addr=0.0.0.0:12345
+      - --storage.path=/var/lib/alloy/data
+    volumes:
+      - ./infra/observability/alloy/config.alloy:/etc/alloy/config.alloy:ro
+      # Read-only Docker socket: how container stdout is discovered + tailed.
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - alloy_data:/var/lib/alloy/data
+    ports:
+      - "${ALLOY_PORT:-12345}:12345"
+    networks: [aml-net]
+    # No healthcheck: the alloy image (ubuntu-based) ships neither curl nor
+    # wget. Poll from the host instead: GET http://localhost:${ALLOY_PORT}/-/ready
+
+  grafana:
+    image: grafana/grafana-oss:12.1.0             # re-confirm tag at build
+    restart: unless-stopped
+    logging: *default-logging
+    profiles: [obs, all]
+    depends_on:
+      prometheus: { condition: service_healthy }
+      loki: { condition: service_healthy }
+    environment:
+      - GF_SECURITY_ADMIN_USER=${GRAFANA_ADMIN_USER:-admin}
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD:-grafana_dev_pw}   # DEV ONLY
+      - GF_USERS_ALLOW_SIGN_UP=false
+      - GF_ANALYTICS_REPORTING_ENABLED=false
+      - GF_ANALYTICS_CHECK_FOR_UPDATES=false
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./infra/observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./infra/observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - "${GRAFANA_PORT:-3001}:3000"              # 3000 is Metabase
+    networks: [aml-net]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:3000/api/health >/dev/null 2>&1 || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  # ---------------------------------------------------------------------------
+  # ArangoDB — graph DB (Module C). Running with stub schema only.
+  # NOTE licensing: ArangoDB 3.12 CE is BUSL-1.1, not classic OSS. See LICENSING.md.
+  # ---------------------------------------------------------------------------
+  arangodb:
+    image: arangodb:3.12
+    restart: unless-stopped
+    logging: *default-logging
+    profiles: [core, all]
+    environment:
+      - ARANGO_ROOT_PASSWORD=${ARANGO_ROOT_PASSWORD:-arango_dev_pw}   # DEV ONLY
+    volumes:
+      - arango_data:/var/lib/arangodb3
+    ports:
+      - "${ARANGO_PORT:-8529}:8529"
+    networks: [aml-net]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -s -f -u root:${ARANGO_ROOT_PASSWORD:-arango_dev_pw} http://localhost:8529/_api/version || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  # ---------------------------------------------------------------------------
+  # ClickHouse — analytics OLAP (Module E/G). Running with stub schema only.
+  # ---------------------------------------------------------------------------
+  clickhouse:
+    image: clickhouse/clickhouse-server:25.3      # re-confirm tag at build
+    restart: unless-stopped
+    logging: *default-logging
+    profiles: [core, all]
+    environment:
+      - CLICKHOUSE_USER=${CLICKHOUSE_USER:-aml}
+      - CLICKHOUSE_PASSWORD=${CLICKHOUSE_PASSWORD:-clickhouse_dev_pw}   # DEV ONLY
+      - CLICKHOUSE_DB=${CLICKHOUSE_DB:-aml_analytics}
+    ulimits:
+      nofile: { soft: 262144, hard: 262144 }
+    volumes:
+      - clickhouse_data:/var/lib/clickhouse
+    ports:
+      - "${CLICKHOUSE_HTTP_PORT:-8123}:8123"
+    networks: [aml-net]
+    healthcheck:
+      test: ["CMD-SHELL", "clickhouse-client --user ${CLICKHOUSE_USER:-aml} --password ${CLICKHOUSE_PASSWORD:-clickhouse_dev_pw} --query 'SELECT 1' || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  # ---------------------------------------------------------------------------
+  # Metabase — BI dashboards (Module G), wired to the operational Postgres by
+  # the metabase-init sidecar below (ADR 0011).
+  # NOTE licensing: Metabase OSS edition is AGPL. See LICENSING.md.
+  # ---------------------------------------------------------------------------
+  metabase:
+    image: metabase/metabase:v0.51.14             # v0.51.0 was never published (beta only); latest 0.51.x patch
+    restart: unless-stopped
+    logging: *default-logging
+    profiles: [bi, all]
+    volumes:
+      - metabase_data:/metabase-data
+    environment:
+      - MB_DB_FILE=/metabase-data/metabase.db     # DEV ONLY — H2 app db; use Postgres for prod
+    ports:
+      - "${METABASE_PORT:-3000}:3000"
+    networks: [aml-net]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -s -f http://localhost:3000/api/health || exit 1"]
+      interval: 20s
+      timeout: 5s
+      retries: 15
+      start_period: 60s
+
+  # One-shot first-boot provisioner (ADR 0011 + 0013): creates the Metabase admin
+  # user, registers the operational Postgres as a data source, and authors the
+  # starter questions + executive dashboard — all via the documented REST API.
+  # Idempotent — re-running `up` is a no-op. Exits 0 when done.
+  metabase-init:
+    image: python:3.12-alpine
+    profiles: [bi, all]
+    depends_on:
+      metabase: { condition: service_healthy }
+      postgres: { condition: service_healthy }
+    volumes:
+      - ./scripts/metabase_provision.py:/provision.py:ro
+    command: ["python", "/provision.py"]
+    environment:
+      - METABASE_URL=http://metabase:3000
+      - METABASE_ADMIN_EMAIL=${METABASE_ADMIN_EMAIL:-admin@vannor.local}
+      - METABASE_ADMIN_PASSWORD=${METABASE_ADMIN_PASSWORD:-Metabase_dev_pw1}   # DEV ONLY
+      - DATASOURCE_HOST=postgres
+      - DATASOURCE_PORT=5432
+      - DATASOURCE_DB=${POSTGRES_DB:-aml}
+      - DATASOURCE_USER=${POSTGRES_USER:-aml}
+      - DATASOURCE_PASSWORD=${POSTGRES_PASSWORD:-aml_dev_pw}                   # DEV ONLY
+    networks: [aml-net]
+    restart: "no"

@@ -1,0 +1,13 @@
+# =============================================================================
+# Dev conveniences — auto-loaded by `docker compose` on top of docker-compose.yml.
+# DEV ONLY. Do not use in any prod-like target.
+# =============================================================================
+
+services:
+  gateway:
+    # Live-reload the gateway from the host source during development.
+    volumes:
+      - ./services/gateway/app:/app/app:ro
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8080", "--reload"]
+    environment:
+      - GATEWAY_LOG_LEVEL=debug

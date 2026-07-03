@@ -1,0 +1,52 @@
+# Automated dependency + action update PRs (issue #363). Replaces the manual
+# "re-confirm newest tag at build" ritual for the pinned images (Docker ecosystem)
+# and keeps the Python / npm / GitHub-Actions dependencies current.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: pip
+    directory: "/services/gateway"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: npm
+    directory: "/apps/analyst_ui"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    # Keep tightly-coupled packages in a single PR. A partial bump of one half
+    # of a coupled pair (e.g. react-dom without react, react-i18next without
+    # i18next) is uninstallable via `npm ci` (ERESOLVE on the peer floor), so
+    # these MUST move together. See the closed split PRs #421 (react-dom) and
+    # #424 (react-i18next) for why.
+    groups:
+      react:
+        patterns:
+          - "react"
+          - "react-dom"
+          - "@types/react"
+          - "@types/react-dom"
+      i18n:
+        patterns:
+          - "i18next"
+          - "react-i18next"
+      tailwind:
+        patterns:
+          - "tailwindcss"
+          - "@tailwindcss/*"
+      vite:
+        patterns:
+          - "vite"
+          - "@vitejs/*"
+
+  - package-ecosystem: docker
+    directory: "/services/gateway"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5

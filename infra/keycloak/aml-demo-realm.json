@@ -1,0 +1,124 @@
+{
+  "realm": "aml-demo",
+  "enabled": true,
+  "sslRequired": "none",
+  "registrationAllowed": false,
+  "loginWithEmailAllowed": true,
+  "accessTokenLifespan": 1800,
+  "roles": {
+    "realm": [
+      { "name": "analyst_l1", "description": "L1 analyst — view and run screening" },
+      { "name": "manager_l2", "description": "L2 manager — approve / close (maker-checker)" },
+      { "name": "auditor", "description": "Read-only auditor" },
+      { "name": "admin", "description": "Administrator — user lifecycle + admin console" },
+      { "name": "ingest", "description": "Service-account data feed — POST /screen, /customers, /transactions only" }
+    ]
+  },
+  "clients": [
+    {
+      "clientId": "analyst-ui",
+      "name": "Analyst UI (public, PKCE)",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": true,
+      "redirectUris": [
+        "http://localhost:5173/*"
+      ],
+      "webOrigins": [
+        "http://localhost:5173",
+        "+"
+      ],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "http://localhost:5173/*"
+      }
+    },
+    {
+      "clientId": "aml-gateway",
+      "name": "AML Gateway (resource server)",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "bearerOnly": true
+    },
+    {
+      "clientId": "gateway-admin",
+      "name": "Gateway admin adapter (service account, ADR 0008)",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "serviceAccountsEnabled": true,
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "secret": "gateway_admin_dev_secret"
+    },
+    {
+      "clientId": "core-ingest",
+      "name": "Core-banking data feed (service account, ADR 0008)",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "serviceAccountsEnabled": true,
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "secret": "core_ingest_dev_secret"
+    }
+  ],
+  "users": [
+    {
+      "username": "analyst1",
+      "enabled": true,
+      "emailVerified": true,
+      "email": "analyst1@demo-aml.local",
+      "firstName": "Aisha",
+      "lastName": "Analyst",
+      "credentials": [{ "type": "password", "value": "demo1234", "temporary": false }],
+      "realmRoles": ["analyst_l1"]
+    },
+    {
+      "username": "manager1",
+      "enabled": true,
+      "emailVerified": true,
+      "email": "manager1@demo-aml.local",
+      "firstName": "Mahmoud",
+      "lastName": "Manager",
+      "credentials": [{ "type": "password", "value": "demo1234", "temporary": false }],
+      "realmRoles": ["manager_l2", "analyst_l1"]
+    },
+    {
+      "username": "auditor1",
+      "enabled": true,
+      "emailVerified": true,
+      "email": "auditor1@demo-aml.local",
+      "firstName": "Omar",
+      "lastName": "Auditor",
+      "credentials": [{ "type": "password", "value": "demo1234", "temporary": false }],
+      "realmRoles": ["auditor"]
+    },
+    {
+      "username": "admin1",
+      "enabled": true,
+      "emailVerified": true,
+      "email": "admin1@demo-aml.local",
+      "firstName": "Amal",
+      "lastName": "Admin",
+      "credentials": [{ "type": "password", "value": "demo1234", "temporary": false }],
+      "realmRoles": ["admin"]
+    },
+    {
+      "username": "service-account-gateway-admin",
+      "enabled": true,
+      "serviceAccountClientId": "gateway-admin",
+      "clientRoles": {
+        "realm-management": ["manage-users", "view-users", "query-users", "view-realm"]
+      }
+    },
+    {
+      "username": "service-account-core-ingest",
+      "enabled": true,
+      "serviceAccountClientId": "core-ingest",
+      "realmRoles": ["ingest"]
+    }
+  ]
+}

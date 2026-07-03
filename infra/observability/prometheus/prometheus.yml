@@ -1,0 +1,21 @@
+# Prometheus scrape config (ADR 0010). Mounted read-only into the `prometheus`
+# service (compose profile `obs`).
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  # The gateway's /metrics is gated by a static scrape token (METRICS_TOKEN on
+  # the gateway service). Prometheus does not expand env vars in this file, so
+  # the DEV ONLY token is written here verbatim — production replaces token and
+  # config together (they are one credential pair).
+  - job_name: gateway
+    authorization:
+      type: Bearer
+      credentials: metrics_dev_token # DEV ONLY — must match the gateway's METRICS_TOKEN
+    static_configs:
+      - targets: ["gateway:8080"]
+
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]

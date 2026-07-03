@@ -1,0 +1,163 @@
+# NOTICE
+
+**AML Platform**
+Copyright the AML Platform contributors.
+
+This product is licensed under the **Apache License, Version 2.0** (the
+"License"); you may not use the project's source code except in compliance with
+the License. A copy of the License is in the [`LICENSE`](LICENSE) file at the
+repository root, or at <http://www.apache.org/licenses/LICENSE-2.0>.
+
+This file collects third-party attribution and licensing notes for the
+**infrastructure services** the project bundles via Docker Compose, the **data**
+it screens against, and the project's **application dependencies**. It is an
+engineering summary to aid planning — **not legal advice**. Verify the current
+terms of each component with its vendor/project, and with counsel, before any
+procurement or distribution. The fuller engineering write-up lives in
+[`docs/LICENSING.md`](docs/LICENSING.md).
+
+> **Maturity:** this repository is a **pilot / alpha reference implementation**,
+> not a production-ready product. Read the data and licensing notes below before
+> wiring any real data or moving toward production.
+
+---
+
+## ⚠️ The data license is the main gate
+
+The single most important constraint is **not** the code — it is the **sanctions
+/ watchlist data** the screening engine indexes:
+
+- The **yente** screening engine (the code) is **MIT** — free to use, modify, and
+  redistribute.
+- The **OpenSanctions** dataset that yente indexes is licensed
+  **CC-BY-NC 4.0 — non-commercial use only.** Development, evaluation, and demos
+  are covered. **Running it in production at a bank (or any commercial entity) is
+  commercial use and is NOT covered by the free license.**
+
+**For commercial / production use you must obtain one of:**
+
+1. A **commercial OpenSanctions license** (provides a delivery token + a
+   commercial data manifest), or
+2. An **alternative commercial feed** (e.g. Dow Jones, Refinitiv / LSEG
+   World-Check) under its own contract.
+
+In dev, the `OPENSANCTIONS_DELIVERY_TOKEN` is left **empty** — the free default
+data needs no token. No commercial manifest, token, or third-party feed is wired
+in this repository.
+
+> **Compliance caveat:** OpenSanctions PEP data is substantially Wikidata-derived.
+> Compliance must confirm that PEP and sanctions coverage is adequate for the
+> relevant supervisory authority before relying on it.
+
+---
+
+## Bundled infrastructure services
+
+These services are pulled as upstream Docker images by
+[`docker-compose.yml`](docker-compose.yml). They are **not** part of this
+project's source and are **not** redistributed here — Compose pulls each image
+from its own registry under its own license. Each remains the property of its
+respective project/owner.
+
+For the AGPL-3.0 / SSPL / BUSL-1.1 / RSALv2 services below, **self-hosting (running
+your own instance) is permitted**; the copyleft / source-available terms mainly
+constrain **offering a modified version as a hosted/managed service to third
+parties** (i.e. reselling it as-a-service). Internal on-prem operation by the
+deploying institution is not blocked by any of them — but review each before
+building a multi-tenant or resale offering.
+
+| Service (image) | License | Notes |
+|---|---|---|
+| **Keycloak** (`quay.io/keycloak/keycloak`) | Apache-2.0 | Identity / OIDC. Self-host and redistribute freely. |
+| **PostgreSQL** (`postgres`) | PostgreSQL License (BSD-like) | Operational + Keycloak databases. Self-host and redistribute freely. |
+| **yente** (`ghcr.io/opensanctions/yente`) | MIT (engine) | OpenSanctions screening API. **Engine is free; the *data* it indexes is the gate — see the data section above.** |
+| **Elasticsearch** (`docker.elastic.co/elasticsearch/elasticsearch`) | SSPL / Elastic License v2 | Search index behind yente. Self-host OK (free Basic tier). ELv2/SSPL restrict **offering Elasticsearch itself as a managed service**; review before resale. |
+| **MinIO** (`minio/minio`) | AGPL-3.0 | S3-compatible object storage (watchlist-upload provenance + KYC/client documents). AGPL network-copyleft: unmodified self-host is fine; offering a **modified** MinIO-backed service triggers source-disclosure. Swappable for any S3-compatible store. |
+| **Metabase** (`metabase/metabase`, OSS edition) | AGPL-3.0 | BI dashboards. Unmodified self-host is fine; distributing a **modified** hosted version triggers AGPL source-disclosure. The app **links out** to Metabase rather than embedding it (embedding is a paid feature). |
+| **Redis** (`redis:7.2-alpine`, pinned) | BSD | Broker / cache (used by the later monitoring queue). **Pinned to the 7.2 line, which is BSD-licensed;** 7.4+ would move to dual RSALv2/SSPL, so **Valkey** (BSD fork) is the clean-OSS drop-in if a newer Redis is ever needed. |
+| **ArangoDB** (`arangodb:3.12`) | BUSL-1.1 | Graph DB (runs with a stub schema only). BUSL restricts offering it as a **competing managed service**; converts to Apache-2.0 after its change date. Review before resale. |
+| **ClickHouse** (`clickhouse/clickhouse-server`) | Apache-2.0 | OLAP analytics (stub schema only). Self-host and redistribute freely. |
+| **Grafana** (`grafana/grafana-oss`) | AGPL-3.0 | Observability dashboards (opt-in `obs` profile). Unmodified self-host is fine; same AGPL shape as Metabase/MinIO. Side-car only — the product does not embed or modify it. |
+| **Loki** (`grafana/loki`) | AGPL-3.0 | Log store (opt-in `obs` profile). Same AGPL shape as Grafana. Side-car only; swappable for any Loki-compatible backend. |
+| **Prometheus** (`prom/prometheus`) | Apache-2.0 | Metrics scraping (opt-in `obs` profile). Self-host and redistribute freely. |
+| **Grafana Alloy** (`grafana/alloy`) | Apache-2.0 | Log shipping to Loki (opt-in `obs` profile). Self-host and redistribute freely. |
+
+**Summary**
+
+- **Clean to redistribute / bundle:** Keycloak, PostgreSQL, yente (engine),
+  ClickHouse, Prometheus, Grafana Alloy, and the application dependencies below.
+- **Review before any resale / managed-service offering:** Elasticsearch
+  (SSPL / ELv2), ArangoDB (BUSL-1.1), Redis 7.4+ (consider Valkey), Metabase
+  (AGPL), MinIO (AGPL), Grafana OSS + Loki (AGPL).
+- **None of these block internal, on-prem production** by the deploying
+  institution itself — they constrain a "resell to other institutions as a
+  product / hosted service" model. Flag that ambition to legal early.
+
+---
+
+## Application dependencies
+
+All **direct** application dependencies are permissively licensed
+(**MIT / BSD / Apache-2.0**) and are safe to use and redistribute. The notable
+ones are listed below; transitive dependencies are not enumerated here.
+
+### Backend — Python (gateway, FastAPI)
+
+Direct dependencies from
+[`services/gateway/pyproject.toml`](services/gateway/pyproject.toml):
+
+| Package | License |
+|---|---|
+| FastAPI | MIT |
+| Uvicorn (`uvicorn[standard]`) | BSD-3-Clause |
+| httpx | BSD-3-Clause |
+| Pydantic | MIT |
+| pydantic-settings | MIT |
+| python-jose (`[cryptography]`) | MIT |
+| SQLAlchemy (`[asyncio]`) | MIT |
+| Alembic | MIT |
+| aiosqlite | MIT |
+| asyncpg | Apache-2.0 |
+| python-statemachine | MIT |
+| python-multipart | Apache-2.0 |
+| MinIO Python SDK (`minio`) | Apache-2.0 |
+| prometheus-client | Apache-2.0 |
+
+Dev / test only: `pytest` (MIT), `pytest-asyncio` (Apache-2.0).
+
+### Frontend — JavaScript / TypeScript (analyst UI, React + Vite)
+
+Direct dependencies from
+[`apps/analyst_ui/package.json`](apps/analyst_ui/package.json):
+
+| Package | License |
+|---|---|
+| React (`react`, `react-dom`) | MIT |
+| Vite | MIT |
+| i18next | MIT |
+| react-i18next | MIT |
+| keycloak-js | Apache-2.0 |
+
+Dev / build / test only — all MIT: TypeScript, Tailwind CSS (`tailwindcss`,
+`@tailwindcss/vite`), Vitest, jsdom, `@vitejs/plugin-react`, the Testing Library
+suite (`@testing-library/{dom,jest-dom,react,user-event}`), and the
+`@types/react` / `@types/react-dom` type packages.
+
+### Regenerating the dependency lists
+
+These lists are summaries of the **direct** dependencies and may drift as
+manifests change. Regenerate the full, authoritative trees with:
+
+```bash
+# Python (from services/gateway/)
+uv tree
+
+# JavaScript (from apps/analyst_ui/)
+npm ls --all
+```
+
+---
+
+*This NOTICE is provided for attribution and planning purposes and does not
+constitute legal advice. License terms for third-party components are governed by
+their respective licensors.*

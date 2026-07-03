@@ -1,0 +1,11 @@
+# Grafana dashboard provisioning (ADR 0010): load every dashboard JSON the
+# compose service mounts at /var/lib/grafana/dashboards.
+apiVersion: 1
+
+providers:
+  - name: aml-platform
+    folder: AML Platform
+    type: file
+    disableDeletion: true
+    options:
+      path: /var/lib/grafana/dashboards

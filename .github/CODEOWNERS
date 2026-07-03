@@ -1,0 +1,15 @@
+# Code ownership for review routing (issue #363). The maintainer is the default
+# owner of everything; refine per-area as the contributor base grows.
+# https://docs.github.com/en/repositories/managing-your-repositories-settings-and-features/customizing-your-repository/about-code-owners
+
+*                     @k-sandhu
+
+# Security-sensitive surfaces — always route to the maintainer explicitly.
+/services/gateway/app/auth.py            @k-sandhu
+/services/gateway/app/keycloak_admin.py  @k-sandhu
+/infra/keycloak/                         @k-sandhu
+/SECURITY.md                             @k-sandhu
+
+# Release / publish pipeline (private-side; governs what reaches the public mirror).
+/scripts/publish/                        @k-sandhu
+/.github/workflows/                       @k-sandhu

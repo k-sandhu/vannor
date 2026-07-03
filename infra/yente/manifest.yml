@@ -1,0 +1,38 @@
+# =============================================================================
+# yente manifest — what the screening index loads.
+# Mounted read-only at /app/manifests/manifest.yml (YENTE_MANIFEST).
+#
+# Loads TWO sources and exposes a combined collection `all`:
+#   1. OpenSanctions "default" collection  (FREE non-commercial data — DEV ONLY)
+#   2. demo_local_blacklist             (our fake custom watchlist = Module B)
+#
+# Screen against:
+#   /match/default                 -> OpenSanctions only
+#   /match/demo_local_blacklist -> local list only
+#   /match/all                     -> both together   (gateway default: YENTE_DATASET=all)
+# =============================================================================
+
+catalogs:
+  # OpenSanctions public catalog. `scope: default` pulls the default collection
+  # and its member datasets. FREE for non-commercial use only — see docs/LICENSING.md.
+  - url: "https://data.opensanctions.org/datasets/latest/index.json"
+    scope: default
+    resource_name: entities.ftm.json
+
+datasets:
+  # --- custom local watchlist (fake demo data) -------------------------------
+  - name: demo_local_blacklist
+    title: "Demo Local Blacklist (DEMO — fake entities)"
+    summary: "Locally-managed watchlist. Demonstrates Module B custom-list screening."
+    # Line-delimited FollowTheMoney entities mounted alongside this manifest.
+    entities_url: "file:///app/manifests/local_blacklist.json"
+
+  # --- combined collection: OpenSanctions default + local list ---------------
+  # If this collection-of-collections fails to resolve on your yente version,
+  # fall back to screening `default` and `demo_local_blacklist` separately
+  # (set YENTE_DATASET=default in .env). See docs/RUNBOOK.md.
+  - name: all
+    title: "All screening sources (OpenSanctions default + demo local)"
+    datasets:
+      - default
+      - demo_local_blacklist

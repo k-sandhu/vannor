@@ -1,0 +1,50 @@
+# --- secrets ---
+.env
+*.env
+!.env.example
+
+# --- python ---
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.pytmp/
+.pytmp[0-9]/
+htmlcov/
+.coverage
+.coverage.*
+coverage.xml
+
+# --- node / ui ---
+node_modules/
+dist/
+.vite/
+coverage/
+.eslintcache
+*.tsbuildinfo
+
+# --- data / runtime ---
+data/
+live_testing/
+*.log
+# Standalone-run SQLite databases (gateway.db, *_test.db). Schema is owned by
+# Alembic migrations, never by a committed .db file.
+*.db
+*.db-journal
+*.sqlite
+*.sqlite3
+
+# --- claude code local overrides (personal, not team-wide) ---
+.claude/settings.local.json
+
+# --- os / editor ---
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# --- proposal source artifacts (kept out of the code repo) ---
+*.docx

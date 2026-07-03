@@ -1,0 +1,55 @@
+// Grafana Alloy pipeline (ADR 0010): ship this compose project's container
+// stdout/stderr to Loki, labeled by compose service. Alloy replaces Promtail
+// (EOL). Reads the Docker socket mounted read-only by the compose service.
+//
+// The project-label filter keeps a shared dev host clean: only containers of
+// THIS compose project are ingested. If you run compose with a different
+// project name (-p / COMPOSE_PROJECT_NAME), update the value here too.
+
+discovery.docker "compose" {
+  host = "unix:///var/run/docker.sock"
+  filter {
+    name   = "label"
+    values = ["com.docker.compose.project=vannor"]
+  }
+}
+
+discovery.relabel "compose" {
+  targets = discovery.docker.compose.targets
+
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    target_label  = "service"
+  }
+
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/(.*)"
+    target_label  = "container"
+  }
+}
+
+loki.source.docker "compose" {
+  host          = "unix:///var/run/docker.sock"
+  targets       = discovery.relabel.compose.output
+  forward_to    = [loki.process.drop_stale.receiver]
+  relabel_rules = discovery.relabel.compose.rules
+}
+
+loki.process "drop_stale" {
+  forward_to = [loki.write.local.receiver]
+
+  // A shared dev host can have long-lived compose containers. On first start,
+  // Docker log backfill may include week-old entries that Loki rejects; drop
+  // stale backfill and keep the live tail useful.
+  stage.drop {
+    older_than          = "24h"
+    drop_counter_reason = "stale_docker_backfill"
+  }
+}
+
+loki.write "local" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}
